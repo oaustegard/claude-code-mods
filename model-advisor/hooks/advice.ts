@@ -6,12 +6,12 @@ import type { Classification, Scope, Tier } from '../types'
 export const TIERS: readonly Tier[] = ['haiku', 'sonnet', 'opus', 'fable']
 const SCOPES: readonly Scope[] = ['quick', 'task', 'project']
 
-/** Display name, /model alias, first-party input $/MTok (2026-10; output is 5x on every tier). */
+/** Display name, /model alias, first-party input $/MTok (2026-10, Fable 5.2 2026-12; output is 5x on every tier). */
 export const MODELS: Record<Tier, { name: string; alias: string; price: number }> = {
   haiku: { name: 'Haiku 5.5', alias: 'haiku', price: 0.1 },
   sonnet: { name: 'Sonnet 5.5', alias: 'sonnet', price: 2 },
   opus: { name: 'Opus 5.5', alias: 'opus', price: 4 },
-  fable: { name: 'Fable 5.1', alias: 'fable', price: 10 },
+  fable: { name: 'Fable 5.2', alias: 'fable', price: 8 },
 }
 
 // Sonnet 5.5 finishes a named deliverable well but stops to ask on a goal it has to
