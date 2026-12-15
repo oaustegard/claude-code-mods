@@ -1,15 +1,19 @@
 import type { EngineInterface as Engine, Register } from 'claude-code'
 
-import { above, decide, FAIL_MAX, failNote, jevCall, OPT_OUT, parseJev, showNote, TIMEOUT_MS } from './policy'
-import type { Level } from './policy'
+import { applies, decide, FAIL_MAX, failNote, jevCall, OPT_OUT, parseJev, plan, showNote, TIMEOUT_MS } from './policy'
+import type { Level, Move } from './policy'
 
 const SKILL = 'escalating-effort'
 const LOG = '/tmp/effort-escalator.log'
 
-// Module state for the main loop only; a reload mid-turn drops a raise.
-let pending: { level: Level; why: string } | undefined // decided at prompt.submit, applied at the next step
-let raised: { turnId: string; level: string; why: string } | undefined
+// Module state for the main loop only; a reload mid-turn drops a move.
+type Planned = Move & { why: string }
+let pending: Planned | undefined // decided at prompt.submit, applied at the next step
+let moved: (Planned & { turnId: string }) | undefined
 let currentTurn: string | undefined
+// The session's default effort: what a turn's first request arrives at, before any skill layer
+// or move. Unknown until the first turn has run; /effort or the app's picker changes it.
+let base: string | undefined
 let failures = 0
 let nudged = false
 let lastEffort: string | undefined
@@ -26,7 +30,11 @@ async function log($: Engine, msg: string) {
 
 const show = ($: Engine) =>
   $.ui.status(
-    lastEffort === undefined ? undefined : raised ? `effort ${lastEffort} ↑ this turn` : `effort ${lastEffort}`,
+    lastEffort === undefined
+      ? undefined
+      : moved
+        ? `effort ${lastEffort} ${moved.dir === 'up' ? '↑' : '↓'} this turn`
+        : `effort ${lastEffort}`,
   )
 
 async function rate($: Engine, text: string): Promise<Record<Level, number>> {
@@ -54,20 +62,22 @@ async function rate($: Engine, text: string): Promise<Record<Level, number>> {
 }
 
 export const register: Register = on => {
-  // Rate each prompt that starts a turn; a raise lands only on a request that carries new input.
+  // Rate each prompt that starts a turn and move it toward Jev's level, up or down from the
+  // default; a move lands only on a request that carries new input.
   on('prompt.submit', async ($, e, next) => {
     if (e.command || e.isMeta || e.turnId !== undefined || e.text.includes(OPT_OUT)) return next(e)
     if ((await $.env.get('EFFORT_ESCALATOR'))?.toLowerCase() === 'off') return next(e)
     try {
       const t0 = Date.now()
       const p = await rate($, e.text)
-      const level = decide(p)
+      const move = plan(decide(p), base)
       const ps = Object.entries(p).map(([k, v]) => `${k}=${v.toFixed(2)}`).join(' ')
-      await log($, `jev ${ps} -> ${level ?? 'stay'} (${Date.now() - t0} ms) prompt=${JSON.stringify(e.text.slice(0, 60))}`)
-      if (!level) return next(e)
-      const why = `Jev ${p[level].toFixed(2)}`
-      pending = { level, why }
-      return next({ ...e, context: [...(e.context ?? []), showNote(level, why)] })
+      const verdict = move ? `${move.dir} ${move.level}` : 'stay'
+      await log($, `jev ${ps} base=${base ?? '?'} -> ${verdict} (${Date.now() - t0} ms) prompt=${JSON.stringify(e.text.slice(0, 60))}`)
+      if (!move) return next(e)
+      const why = `Jev ${p[move.level].toFixed(2)}`
+      pending = { ...move, why }
+      return next({ ...e, context: [...(e.context ?? []), showNote(move.level, why, move.dir)] })
     } catch (err) {
       await log($, `jev failed: ${err}`)
       return next(e)
@@ -80,49 +90,52 @@ export const register: Register = on => {
       currentTurn = e.turnId
       failures = 0
       nudged = false
+      if (e.effort !== undefined) base = String(e.effort)
     }
     if (pending) {
-      raised = { turnId: e.turnId, ...pending }
+      moved = { turnId: e.turnId, ...pending }
       pending = undefined
     }
-    const want = raised?.turnId === e.turnId ? raised.level : undefined
-    const step = want && above(want, e.effort) ? { ...e, effort: want as Level } : e
+    const here = moved?.turnId === e.turnId ? moved : undefined
+    const step = here && applies(here, e.effort) ? { ...e, effort: here.level as Level } : e
     lastEffort = step.effort === undefined ? undefined : String(step.effort)
     show($)
-    if (raised?.turnId === e.turnId) await log($, `step ${e.index} turn=${e.turnId} in=${e.effort} out=${lastEffort}`)
+    if (here) await log($, `step ${e.index} turn=${e.turnId} in=${e.effort} out=${lastEffort}`)
     return yield* next(step)
   })
 
-  // The skill raises a turn mid-way (its text is new input); mark it and ask for the visible line.
+  // The skill raises a turn mid-way (its text is new input), a lowered one included; mark it and
+  // ask for the visible line.
   on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
     const ran = await next(e)
     const name = String(e.skill ?? '').split(':').pop()
     if (name !== SKILL || ran.deny !== undefined || e.agentId !== undefined || !currentTurn) return ran
-    raised = { turnId: currentTurn, level: 'xhigh', why: 'skill' }
+    moved = { turnId: currentTurn, level: 'xhigh', dir: 'up', why: 'skill' }
     $.ui.toast('Effort raised to xhigh for the rest of this turn')
     show($)
     await log($, `skill ${name} raised turn=${currentTurn}`)
     return { ...ran, context: [...(ran.context ?? []), showNote('xhigh', 'skill')] }
   }).catch(($, e, next) => next(e))
 
-  // Count failed tool calls; past FAIL_MAX in a turn still at the default, tell the model to escalate.
+  // Count failed tool calls; past FAIL_MAX in a turn not raised (at the default or lowered), tell
+  // the model to escalate.
   // A permission denial is not a failure: the workspace rule is to stop on one, not to try harder.
   on('tool.call', async ($, e, next) => {
     const ran = await next(e)
     if (e.agentId !== undefined || e.tool === 'Skill') return ran
     if (ran.deny !== undefined || ran.isError !== true) return ran
     failures += 1
-    if (failures < FAIL_MAX || nudged || raised?.turnId === currentTurn) return ran
+    if (failures < FAIL_MAX || nudged || (moved?.turnId === currentTurn && moved.dir === 'up')) return ran
     nudged = true
     await log($, `nudge after ${failures} failures turn=${currentTurn} last=${e.tool}`)
-    return { ...ran, context: [...(ran.context ?? []), failNote(failures)] }
+    return { ...ran, context: [...(ran.context ?? []), failNote(failures, lastEffort)] }
   }).catch(($, e, next) => next(e))
 
   on('turn.complete', async ($, e, next) => {
     const r = await next(e)
-    if (e.agentId === undefined && raised) {
-      await log($, `turn.complete turn=${raised.turnId} level=${raised.level} why=${raised.why}`)
-      raised = undefined
+    if (e.agentId === undefined && moved) {
+      await log($, `turn.complete turn=${moved.turnId} ${moved.dir} level=${moved.level} why=${moved.why}`)
+      moved = undefined
       show($)
     }
     return r

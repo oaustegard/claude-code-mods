@@ -1,5 +1,6 @@
 // Pure decisions of effort-escalator: the Jev request, its answer, the level
-// to run a turn at, and the lines the model is asked to show.
+// to run a turn at (above or below the session's default), and the lines the
+// model is asked to show.
 
 export type Level = 'low' | 'high' | 'xhigh'
 export const LEVELS: readonly Level[] = ['low', 'high', 'xhigh']
@@ -8,7 +9,7 @@ const ORDER = ['low', 'medium', 'high', 'xhigh', 'max']
 /** True when `a` is a higher effort than `b`; an unknown or numeric level ranks lowest. */
 export const above = (a: unknown, b: unknown): boolean => ORDER.indexOf(String(a)) > ORDER.indexOf(String(b))
 
-export const THETA = 0.8 // Jev's probability for a level before the turn is raised to it
+export const THETA = 0.8 // Jev's probability for a level before the turn is moved to it, up or down
 export const FAIL_MAX = 2 // failed tool calls in one turn before the model is told to escalate
 export const PROMPT_CHARS = 4000
 export const REPLY_CHARS = 1500
@@ -84,17 +85,39 @@ export const parseJev = (text: string, gateway: boolean): Record<Level, number> 
   return out
 }
 
-/** The level to raise the turn to, or null to leave it at the default. */
+/** The level Jev is confident the turn needs, or null when it is not sure. */
 export const decide = (p: Record<Level, number>, theta = THETA): Level | null => {
   const best = LEVELS.reduce((a, b) => (p[b] > p[a] ? b : a))
-  // Only a confident call raises: a split between high and xhigh was mostly discussion.
-  return best !== 'low' && p[best] >= theta ? best : null
+  // Only a confident call moves the turn: a split between high and xhigh was mostly discussion.
+  return p[best] >= theta ? best : null
 }
 
-export const visibleLine = (level: string, why: string) => `↑ effort ${level} this turn (effort-escalator: ${why})`
+export type Dir = 'up' | 'down'
+export type Move = { level: Level; dir: Dir }
 
-export const showNote = (level: string, why: string) =>
-  `effort-escalator: this turn runs at ${level}. This client does not display mod output, so end your reply with this line verbatim: \`${visibleLine(level, why)}\``
+/** How to move a turn from the session's default `base` to `level`, or null to leave it.
+ *  With the default not yet seen (the session's first prompt) only a raise is made: a
+ *  lowering needs to know there is something above `level` to come down from. */
+export const plan = (level: Level | null, base: unknown): Move | null => {
+  if (!level || level === base) return null
+  if (base === undefined) return level === 'low' ? null : { level, dir: 'up' }
+  if (above(level, base)) return { level, dir: 'up' }
+  if (above(base, level)) return { level, dir: 'down' }
+  return null
+}
 
-export const failNote = (n: number) =>
-  `effort-escalator: ${n} tool calls have failed this turn and it is still at the default effort. Invoke the escalating-effort skill now, before the next attempt.`
+/** True when a step running at `current` should be moved to `move.level`. A raise never
+ *  lowers and a lowering never raises, whatever the step arrives at. */
+export const applies = (move: Move, current: unknown): boolean =>
+  move.dir === 'up' ? above(move.level, current) : above(current, move.level)
+
+const ARROW: Record<Dir, string> = { up: '↑', down: '↓' }
+
+export const visibleLine = (level: string, why: string, dir: Dir = 'up') =>
+  `${ARROW[dir]} effort ${level} this turn (effort-escalator: ${why})`
+
+export const showNote = (level: string, why: string, dir: Dir = 'up') =>
+  `effort-escalator: this turn runs at ${level}. This client does not display mod output, so end your reply with this line verbatim: \`${visibleLine(level, why, dir)}\``
+
+export const failNote = (n: number, level?: string) =>
+  `effort-escalator: ${n} tool calls have failed this turn and it is still at ${level ? `\`${level}\` effort` : 'the default effort'}. Invoke the escalating-effort skill now, before the next attempt.`

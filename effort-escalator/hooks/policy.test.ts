@@ -1,14 +1,16 @@
 import { expect, test } from 'claude-code/testing'
 
-import { above, decide, failNote, jevCall, parseJev, showNote, visibleLine } from './policy'
+import { above, applies, decide, failNote, jevCall, parseJev, plan, showNote, visibleLine } from './policy'
 
 const p = (low: number, high: number, xhigh: number) => ({ low, high, xhigh })
 
-test('a confident level raises; low and doubt stay', () => {
+test('a confident level is the answer, low included; doubt stays', () => {
   expect(decide(p(0.05, 0.1, 0.85))).toBe('xhigh')
   expect(decide(p(0.1, 0.85, 0.05))).toBe('high')
-  expect(decide(p(0.8, 0.1, 0.1))).toBe(null)
+  expect(decide(p(0.85, 0.1, 0.05))).toBe('low')
   expect(decide(p(0.45, 0.3, 0.25))).toBe(null)
+  // This session's first prompt (2026-12-15, default high): not sure enough to lower.
+  expect(decide(p(0.65, 0.34, 0.01))).toBe(null)
 })
 
 test('a split between high and xhigh stays at the default', () => {
@@ -20,9 +22,34 @@ test('a split between high and xhigh stays at the default', () => {
 test('the bar is 0.8', () => {
   expect(decide(p(0.16, 0.8, 0.04))).toBe('high')
   expect(decide(p(0.1, 0.12, 0.78))).toBe(null)
+  expect(decide(p(0.8, 0.15, 0.05))).toBe('low')
 })
 
-test('above ranks levels and never lowers', () => {
+test('plan moves a turn up or down from the default, never to where it is', () => {
+  expect(plan('xhigh', 'low')).toEqual({ level: 'xhigh', dir: 'up' })
+  expect(plan('low', 'high')).toEqual({ level: 'low', dir: 'down' })
+  expect(plan('high', 'xhigh')).toEqual({ level: 'high', dir: 'down' })
+  expect(plan('high', 'max')).toEqual({ level: 'high', dir: 'down' })
+  expect(plan('low', 'medium')).toEqual({ level: 'low', dir: 'down' })
+  expect(plan('high', 'high')).toBe(null)
+  expect(plan('low', 'low')).toBe(null)
+  expect(plan(null, 'high')).toBe(null)
+})
+
+test('with the default unseen, plan only raises', () => {
+  expect(plan('high', undefined)).toEqual({ level: 'high', dir: 'up' })
+  expect(plan('low', undefined)).toBe(null)
+})
+
+test('a raise never lowers a step and a lowering never raises one', () => {
+  expect(applies({ level: 'xhigh', dir: 'up' }, 'low')).toBe(true)
+  expect(applies({ level: 'xhigh', dir: 'up' }, 'max')).toBe(false)
+  expect(applies({ level: 'low', dir: 'down' }, 'high')).toBe(true)
+  expect(applies({ level: 'low', dir: 'down' }, 'low')).toBe(false)
+  expect(applies({ level: 'high', dir: 'down' }, 'low')).toBe(false)
+})
+
+test('above ranks levels', () => {
   expect(above('xhigh', 'low')).toBe(true)
   expect(above('high', 'xhigh')).toBe(false)
   expect(above('xhigh', 'xhigh')).toBe(false)
@@ -49,5 +76,8 @@ test('parseJev reads both transports and refuses a bad shape', () => {
 
 test('the notes name the line the model is to show', () => {
   expect(showNote('xhigh', 'Jev 0.81')).toContain(visibleLine('xhigh', 'Jev 0.81'))
+  expect(visibleLine('xhigh', 'Jev 0.81')).toStartWith('↑ effort xhigh')
+  expect(showNote('low', 'Jev 0.9', 'down')).toContain('`↓ effort low this turn (effort-escalator: Jev 0.9)`')
   expect(failNote(2)).toContain('escalating-effort')
+  expect(failNote(2, 'low')).toContain('still at `low` effort')
 })
