@@ -15,14 +15,17 @@ export const MODELS: Record<Tier, { name: string; alias: string; price: number }
 }
 
 // Sonnet 5.5 finishes a named deliverable well but stops to ask on a goal it has to
-// work out (2026-10-07), so the sonnet/opus line is whether the work is named.
+// work out (2026-10-07), so the sonnet/opus line is whether the work is named. The domain
+// lists follow claude.ai's Auto router ("How Auto picks", Dec 2026): coding, visual design,
+// slides and data analysis are Opus; Auto never routes to Fable. Same text as
+// claude-workspace scripts/model_advisor.py CRITERIA; change both.
 export const CRITERIA: Record<Tier, string> = {
   haiku:
-    'A mechanical or fully specified task a small fast model completes reliably: run a named command or script, look something up, rename or reformat, extract or classify, summarise one item, apply edits the prompt spells out. No judgment, design or debugging expected.',
+    'A short, mechanical task a small fast model completes reliably: extract data from a document, write a short summary, add labels or tags, fix typos and grammar, make a quick quiz or study guide, run a named command or script, rename or reformat, apply edits the prompt spells out. No judgment, design or debugging expected.',
   sonnet:
-    'A bounded task whose deliverable the prompt names: implement or fix a described change in known code, review one document, issue or PR, answer a factual question, a routine lookup or write-up. Done when the named thing is done; nothing has to be found out first.',
+    'Everyday work whose deliverable the prompt names: draft, mark up or review a document or contract, finance and accounting, math and statistics, an action in a work tool, a web lookup or help using a tool, an image, video or PDF edit, a factual question or a conversation. Done when the named thing is done; nothing has to be found out first. Writing or changing code beyond a spelled-out edit is not Sonnet work.',
   opus:
-    'Work the prompt sets as a goal and leaves to be discovered: find what needs changing and then change it, audit and update, follow through across many files or repositories, design an approach, debug an unknown cause, assess claims critically, synthesise research across sources. Needs initiative to keep going without asking.',
+    'Complex, multi-step work: write, change or debug code, visual design, slides, data analysis, and any goal the prompt leaves to be discovered: find what needs changing and then change it, audit and update, follow through across many files or repositories, design an approach, assess claims critically, synthesise research across sources. Needs initiative to keep going without asking.',
   fable:
     'Frontier-hard work where depth matters more than cost: novel research or experiments with uncertain outcomes, subtle correctness or security reasoning, long autonomous projects spanning many hours.',
 }
