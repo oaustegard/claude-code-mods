@@ -57,32 +57,50 @@ export const CRITERIA: Record<Rating, string> = {
     'Hard: debugging whose cause stays unclear after a first look, a design tradeoff with no obvious answer, a derivation or proof, or a second attempt after a failed one. Size, step count and file count alone are not hard.',
 }
 
-// The person overrides Jev in words. Asking for more effort ("we need to try harder on this", Oskar,
-// 2026-12-17) rates the turn hard and only ever raises it; `#effort <level>` sets that exact level.
-const HARDER =
-  /\b(?:try|think|work|dig|push)\s+(?:a\s+lot\s+|a\s+bit\s+|much\s+|way\s+)?(?:harder|deeper)\b|\bthink\s+(?:hard|carefully)\b|\bultrathink\b|\bmore\s+effort\b|\bslow\s+down\s+and\s+think\b/i
+// The person can override the rating. Jev answers a second question in the same request: does the message
+// ask for more or less effort than usual ("we need to try harder on this", Oskar, 2026-12-17, who asked
+// that Jev, not a phrase list, decide). `#effort <level>` is exact syntax, so code reads it.
+export type Ask = 'none' | 'more' | 'less'
+export const ASKS: readonly Ask[] = ['none', 'more', 'less']
+export const ASK_CRITERIA: Record<Ask, string> = {
+  none: 'No request about effort: the message asks for work, answers a question, or gives a go-ahead without saying how hard to try.',
+  more: 'Asks for more effort, care or depth than usual: try or think harder, be more careful or thorough, dig deeper, or says earlier attempts fell short and to put more into it.',
+  less: 'Asks for less effort than usual: be quick, do not overthink, keep it light, a rough or fast answer is enough.',
+}
 const EXACT = /#effort[\s:=]+(low|medium|high|xhigh|max)\b/i
 
-export type Override = { level: Level; dir?: Dir } | { rating: Rating }
-
-/** The person's own effort request in `text`, or null when there is none. */
-export const override = (text: string): Override | null => {
-  const exact = EXACT.exec(text)
-  if (exact) return { level: exact[1].toLowerCase() as Level }
-  return HARDER.test(text) ? { rating: 'hard' } : null
+/** The level a `#effort <level>` tag in `text` names, or null. */
+export const exactLevel = (text: string): Level | null => {
+  const m = EXACT.exec(text)
+  return m ? (m[1].toLowerCase() as Level) : null
 }
 
-/** The move an override asks for on `tier` from `base`: an exact level in either direction, a harder
- *  request only upward. */
-export const planOverride = (o: Override, base: unknown, tier: Tier = DEFAULT_TIER): Move | null => {
-  if ('level' in o) {
-    if (o.level === base) return null
-    if (base === undefined) return { level: o.level, dir: 'set' }
-    return { level: o.level, dir: above(base, o.level) ? 'down' : 'up' }
+/** The move to the person's exact level from `base`, in either direction; applied whatever the step
+ *  arrives at when the default is not yet known. */
+export const planExact = (level: Level, base: unknown): Move | null => {
+  if (level === base) return null
+  if (base === undefined) return { level, dir: 'set' }
+  return { level, dir: above(base, level) ? 'down' : 'up' }
+}
+
+/** What a confident `asks` answer does to Jev's rating: more effort rates the turn hard and may only raise it;
+ *  less rates it one grade below Jev's rating (trivial when unrated) and may only lower it. */
+export const planAsked = (ask: Ask, rated: Rating | null, base: unknown, tier: Tier = DEFAULT_TIER): Move | null => {
+  if (ask === 'more') {
+    const m = plan('hard', base, tier)
+    return m?.dir === 'up' ? m : null
   }
-  const m = plan(o.rating, base, tier)
-  return m?.dir === 'up' ? m : null
+  if (ask === 'less') {
+    const i = rated ? RATINGS.indexOf(rated) : 1
+    const m = plan(RATINGS[Math.max(0, i - 1)], base, tier)
+    return m?.dir === 'down' ? m : null
+  }
+  return plan(rated, base, tier)
 }
+
+/** The request the person made about effort, when Jev is confident of one. */
+export const decideAsk = (q: Record<Ask, number>, theta = THETA): Ask =>
+  q.more >= theta ? 'more' : q.less >= theta ? 'less' : 'none'
 
 export type JevEnv = { typesafeKey?: string; cfAccount?: string; cfToken?: string; cfGateway?: string }
 export type JevCall = { url: string; headers: Record<string, string>; body: string; gateway: boolean }
@@ -101,6 +119,12 @@ export const jevCall = (env: JevEnv, prompt: string, lastReply: string | null): 
       instructions:
         'How hard is the work this message asks for? Judge the work, read with the previous reply for context, not the length of the message.',
       criteria: CRITERIA,
+    },
+    asks: {
+      type: 'choice',
+      instructions:
+        'Does the person, in this message, explicitly ask for more or less effort than usual on the work? Judge only what they say about how hard to try, not how hard the work is.',
+      criteria: ASK_CRITERIA,
     },
   }
   if (env.typesafeKey) {
@@ -124,8 +148,10 @@ export const jevCall = (env: JevEnv, prompt: string, lastReply: string | null): 
   return null
 }
 
-/** Jev's probabilities per rating; throws with a short reason on a shape it does not expect. */
-export const parseJev = (text: string, gateway: boolean): Record<Rating, number> => {
+export type JevAnswer = { effort: Record<Rating, number>; asks: Record<Ask, number> }
+
+/** Jev's probabilities per rating and per ask; throws with a short reason on a shape it does not expect. */
+export const parseJev = (text: string, gateway: boolean): JevAnswer => {
   let ans: any
   try {
     const res = JSON.parse(text)
@@ -133,15 +159,18 @@ export const parseJev = (text: string, gateway: boolean): Record<Rating, number>
   } catch {
     throw new Error(`unreadable answer: ${text.slice(0, 120)}`)
   }
-  const out = {} as Record<Rating, number>
-  for (const l of RATINGS) {
-    const v = ans?.effort?.probabilities?.[l]
-    const n = Number(v)
-    if (v === undefined || v === null || Number.isNaN(n))
-      throw new Error(`unexpected answer shape: ${JSON.stringify(ans).slice(0, 120)}`)
-    out[l] = n
+  const read = <K extends string>(q: string, keys: readonly K[]) => {
+    const out = {} as Record<K, number>
+    for (const k of keys) {
+      const v = ans?.[q]?.probabilities?.[k]
+      const n = Number(v)
+      if (v === undefined || v === null || Number.isNaN(n))
+        throw new Error(`unexpected answer shape: ${JSON.stringify(ans).slice(0, 120)}`)
+      out[k] = n
+    }
+    return out
   }
-  return out
+  return { effort: read('effort', RATINGS), asks: read('asks', ASKS) }
 }
 
 /** The rating Jev is confident of, or null when it is not sure. */

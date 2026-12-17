@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { above, applies, decide, EFFORT, failNote, floorOf, jevCall, override, parseJev, plan, planOverride, showNote, tierOf, visibleLine } from './policy'
+import { above, applies, decide, decideAsk, EFFORT, exactLevel, failNote, floorOf, jevCall, parseJev, plan, planAsked, planExact, showNote, tierOf, visibleLine } from './policy'
 
 const p = (routine: number, moderate: number, hard: number, trivial = 0) => ({ trivial, routine, moderate, hard })
 
@@ -105,6 +105,7 @@ test('jevCall prefers TypeSafe, falls back to the gateway, else null', () => {
   const ts = jevCall({ typesafeKey: 'k', cfAccount: 'a', cfToken: 't' }, 'fix it', 'prior')!
   expect(ts.gateway).toBe(false)
   expect(Object.keys(JSON.parse(ts.body).questions.effort.criteria)).toEqual(['trivial', 'routine', 'moderate', 'hard'])
+  expect(Object.keys(JSON.parse(ts.body).questions.asks.criteria)).toEqual(['none', 'more', 'less'])
   expect(JSON.parse(ts.body).state.previous_assistant_reply).toBe('prior')
   const gw = jevCall({ cfAccount: 'a', cfToken: 't', cfGateway: 'g' }, 'fix it', null)!
   expect(gw.gateway).toBe(true)
@@ -113,9 +114,13 @@ test('jevCall prefers TypeSafe, falls back to the gateway, else null', () => {
 })
 
 test('parseJev reads both transports and refuses a bad shape', () => {
-  const answers = { effort: { probabilities: { trivial: 0, routine: 0.1, moderate: 0.2, hard: 0.7 } } }
-  expect(parseJev(JSON.stringify({ answers }), false).hard).toBe(0.7)
-  expect(parseJev(JSON.stringify({ result: { result: { answers } } }), true).routine).toBe(0.1)
+  const answers = {
+    effort: { probabilities: { trivial: 0, routine: 0.1, moderate: 0.2, hard: 0.7 } },
+    asks: { probabilities: { none: 0.9, more: 0.08, less: 0.02 } },
+  }
+  expect(parseJev(JSON.stringify({ answers }), false).effort.hard).toBe(0.7)
+  expect(parseJev(JSON.stringify({ result: { result: { answers } } }), true).asks.none).toBe(0.9)
+  expect(() => parseJev(JSON.stringify({ answers: { effort: answers.effort } }), false)).toThrow()
   expect(() => parseJev('{"answers":{}}', false)).toThrow()
   expect(() => parseJev('not json', false)).toThrow()
 })
@@ -128,24 +133,36 @@ test('the notes name the line the model is to show', () => {
   expect(failNote(2, 'low')).toContain('still at `low` effort')
 })
 
-test('asking for more effort in words rates the turn hard and only raises', () => {
-  for (const s of ['we need to try harder on this', 'Think harder.', 'please think hard about it', 'dig deeper', 'ultrathink', 'put more effort in'])
-    expect(override(s)).toEqual({ rating: 'hard' })
-  for (const s of ['this is harder than it looks', 'the hard drive is full', 'what branch am I on?']) expect(override(s)).toBe(null)
-  expect(planOverride({ rating: 'hard' }, 'high', 'opus')).toEqual({ level: 'xhigh', dir: 'up' })
-  expect(planOverride({ rating: 'hard' }, 'medium', 'fable')).toEqual({ level: 'high', dir: 'up' })
-  expect(planOverride({ rating: 'hard' }, 'max', 'opus')).toBe(null)
-  expect(planOverride({ rating: 'hard' }, 'high', 'fable')).toBe(null)
+test('a confident request for more effort rates the turn hard and only raises', () => {
+  expect(decideAsk({ none: 0.1, more: 0.85, less: 0.05 })).toBe('more')
+  expect(decideAsk({ none: 0.3, more: 0.6, less: 0.1 })).toBe('none')
+  expect(planAsked('more', 'routine', 'high', 'opus')).toEqual({ level: 'xhigh', dir: 'up' })
+  expect(planAsked('more', null, 'medium', 'fable')).toEqual({ level: 'high', dir: 'up' })
+  expect(planAsked('more', 'routine', 'max', 'opus')).toBe(null)
+  expect(planAsked('more', 'trivial', 'high', 'fable')).toBe(null)
+})
+
+test('a confident request for less effort drops one grade and only lowers', () => {
+  expect(decideAsk({ none: 0.1, more: 0.05, less: 0.85 })).toBe('less')
+  expect(planAsked('less', 'hard', 'xhigh', 'opus')).toEqual({ level: 'high', dir: 'down' })
+  expect(planAsked('less', null, 'high', 'opus')).toEqual({ level: 'low', dir: 'down' })
+  expect(planAsked('less', 'trivial', 'high', 'opus')).toEqual({ level: 'low', dir: 'down' })
+  expect(planAsked('less', 'moderate', 'low', 'opus')).toBe(null)
+})
+
+test('with no request, planAsked is plan', () => {
+  expect(planAsked('none', 'hard', 'high', 'opus')).toEqual(plan('hard', 'high', 'opus'))
+  expect(planAsked('none', null, 'low', 'opus')).toEqual(plan(null, 'low', 'opus'))
 })
 
 test('#effort sets an exact level either way', () => {
-  expect(override('fix it #effort max')).toEqual({ level: 'max' })
-  expect(override('#effort: Low just rename it')).toEqual({ level: 'low' })
-  expect(override('#effort turbo')).toBe(null)
-  expect(planOverride({ level: 'max' }, 'high')).toEqual({ level: 'max', dir: 'up' })
-  expect(planOverride({ level: 'low' }, 'high')).toEqual({ level: 'low', dir: 'down' })
-  expect(planOverride({ level: 'low' }, undefined)).toEqual({ level: 'low', dir: 'set' })
+  expect(exactLevel('fix it #effort max')).toBe('max')
+  expect(exactLevel('#effort: Low just rename it')).toBe('low')
+  expect(exactLevel('#effort turbo')).toBe(null)
+  expect(planExact('max', 'high')).toEqual({ level: 'max', dir: 'up' })
+  expect(planExact('low', 'high')).toEqual({ level: 'low', dir: 'down' })
+  expect(planExact('low', undefined)).toEqual({ level: 'low', dir: 'set' })
   expect(applies({ level: 'low', dir: 'set' }, 'high')).toBe(true)
   expect(applies({ level: 'max', dir: 'set' }, 'high')).toBe(true)
-  expect(planOverride({ level: 'high' }, 'high')).toBe(null)
+  expect(planExact('high', 'high')).toBe(null)
 })

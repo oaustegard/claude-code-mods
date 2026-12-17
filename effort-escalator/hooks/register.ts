@@ -1,7 +1,7 @@
 import type { EngineInterface as Engine, Register } from 'claude-code'
 
-import { applies, decide, FAIL_MAX, failNote, jevCall, OPT_OUT, override, parseJev, plan, planOverride, showNote, tierOf, TIMEOUT_MS } from './policy'
-import type { Move, Rating } from './policy'
+import { applies, decide, decideAsk, exactLevel, FAIL_MAX, failNote, jevCall, OPT_OUT, parseJev, planAsked, planExact, showNote, tierOf, TIMEOUT_MS } from './policy'
+import type { JevAnswer, Move } from './policy'
 
 // Entrypoints with no person at the prompt, as model-advisor reads them.
 const NO_HUMAN = /^(remote_trigger|sdk)/
@@ -40,7 +40,7 @@ const show = ($: Engine) =>
         : `effort ${lastEffort}`,
   )
 
-async function rate($: Engine, text: string): Promise<Record<Rating, number>> {
+async function rate($: Engine, text: string): Promise<JevAnswer> {
   const msgs = await $.session.messages()
   const reply = [...msgs].reverse().find(m => m.role === 'assistant' && m.text.trim() !== '')?.text ?? null
   const call = jevCall(
@@ -78,29 +78,34 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     if (e.command || e.isMeta || e.turnId !== undefined || e.text.includes(OPT_OUT)) return next(e)
     if (await silent($)) return next(e)
-    const asked = override(e.text)
-    if (asked) {
+    const exact = exactLevel(e.text)
+    if (exact) {
       const tier = tierOf(await $.session.model())
-      const move = planOverride(asked, base, tier)
-      const label = 'level' in asked ? `#effort ${asked.level}` : 'asked to try harder'
-      await log($, `override ${label} tier=${tier} base=${base ?? '?'} -> ${move ? `${move.dir} ${move.level}` : 'stay'}`)
+      const move = planExact(exact, base)
+      await log($, `#effort ${exact} tier=${tier} base=${base ?? '?'} -> ${move ? `${move.dir} ${move.level}` : 'stay'}`)
       if (!move) return next(e)
-      const why = `${tier}, ${label}`
+      const why = `#effort ${exact}`
       pending = { ...move, why }
       return next({ ...e, context: [...(e.context ?? []), showNote(move.level, why, move.dir)] })
     }
     try {
       const t0 = Date.now()
-      const p = await rate($, e.text)
+      const { effort: p, asks: q } = await rate($, e.text)
       const tier = tierOf(await $.session.model())
       const rated = decide(p)
-      const move = plan(rated, base, tier)
-      const ps = Object.entries(p).map(([k, v]) => `${k}=${v.toFixed(2)}`).join(' ')
+      const ask = decideAsk(q)
+      const move = planAsked(ask, rated, base, tier)
+      const ps = [...Object.entries(p), ...Object.entries(q)].map(([k, v]) => `${k}=${v.toFixed(2)}`).join(' ')
       const verdict = move ? `${move.dir} ${move.level}` : 'stay'
       await log($, `jev ${ps} tier=${tier} base=${base ?? '?'} -> ${verdict} (${Date.now() - t0} ms) prompt=${JSON.stringify(e.text.slice(0, 60))}`)
       if (!move) return next(e)
-      // With no confident rating the move is a lift to the tier's routine level.
-      const why = rated ? `${tier} ${rated}, Jev ${p[rated].toFixed(2)}` : `${tier} unrated, lifted to ${move.level}`
+      // With no confident rating and no request, the move is a lift to the tier's routine level.
+      const why =
+        ask !== 'none'
+          ? `${tier}, asked for ${ask} effort, Jev ${q[ask].toFixed(2)}`
+          : rated
+            ? `${tier} ${rated}, Jev ${p[rated].toFixed(2)}`
+            : `${tier} unrated, lifted to ${move.level}`
       pending = { ...move, why }
       return next({ ...e, context: [...(e.context ?? []), showNote(move.level, why, move.dir)] })
     } catch (err) {
@@ -151,7 +156,7 @@ export const register: Register = on => {
     if (e.agentId !== undefined || e.tool === 'Skill') return ran
     if (ran.deny !== undefined || ran.isError !== true) return ran
     failures += 1
-    if (failures < FAIL_MAX || nudged || (moved?.turnId === currentTurn && moved.dir !== 'down')) return ran
+    if (failures < FAIL_MAX || nudged || (moved?.turnId === currentTurn && (moved.dir !== 'down' || moved.why.startsWith('#effort')))) return ran
     if (await silent($)) return ran
     nudged = true
     await log($, `nudge after ${failures} failures turn=${currentTurn} last=${e.tool}`)
