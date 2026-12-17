@@ -9,6 +9,11 @@ const ORDER = ['low', 'medium', 'high', 'xhigh', 'max']
 /** True when `a` is a higher effort than `b`; an unknown or numeric level ranks lowest. */
 export const above = (a: unknown, b: unknown): boolean => ORDER.indexOf(String(a)) > ORDER.indexOf(String(b))
 
+// No turn of a main session runs below this. Artificial Analysis puts Opus at low effort at about the level of
+// Haiku at extra-high, and a session that ran routine-rated turns at low effort did lazy, error-prone work
+// (Oskar, 2026-12-17). Jev's `low` rating therefore means "no raise", and a session defaulting to low is lifted.
+export const FLOOR = 'medium'
+
 export const THETA = 0.8 // Jev's probability for a level before the turn is moved to it, up or down
 export const FAIL_MAX = 2 // failed tool calls in one turn before the model is told to escalate
 export const PROMPT_CHARS = 4000
@@ -32,7 +37,7 @@ export type JevCall = { url: string; headers: Record<string, string>; body: stri
 export const jevCall = (env: JevEnv, prompt: string, lastReply: string | null): JevCall | null => {
   const state = {
     setting:
-      'A user message in a Claude Code session. The model works with tools (shell, files, web, GitHub) until the request is done. Reasoning effort is set per turn; low is the default.',
+      'A user message in a Claude Code session. The model works with tools (shell, files, web, GitHub) until the request is done. Reasoning effort is set per turn.',
     previous_assistant_reply: lastReply ? lastReply.slice(-REPLY_CHARS) : null,
     prompt: prompt.slice(0, PROMPT_CHARS),
   }
@@ -93,16 +98,19 @@ export const decide = (p: Record<Level, number>, theta = THETA): Level | null =>
 }
 
 export type Dir = 'up' | 'down'
-export type Move = { level: Level; dir: Dir }
+export type Move = { level: Level | typeof FLOOR; dir: Dir }
 
-/** How to move a turn from the session's default `base` to `level`, or null to leave it.
+/** How to move a turn from the session's default `base` to the rated level (never below FLOOR), or null to leave it.
  *  With the default not yet seen (the session's first prompt) only a raise is made: a
  *  lowering needs to know there is something above `level` to come down from. */
-export const plan = (level: Level | null, base: unknown): Move | null => {
-  if (!level || level === base) return null
-  if (base === undefined) return level === 'low' ? null : { level, dir: 'up' }
+export const plan = (rated: Level | null, base: unknown): Move | null => {
+  // A low rating, or none, still lifts a turn that would run below the floor.
+  const level = !rated || above(FLOOR, rated) ? FLOOR : rated
+  if (level === base) return null
+  // Default unknown: only a raise, which `applies` never lets lower a step.
+  if (base === undefined) return { level, dir: 'up' }
   if (above(level, base)) return { level, dir: 'up' }
-  if (above(base, level)) return { level, dir: 'down' }
+  if (above(base, level)) return rated ? { level, dir: 'down' } : null
   return null
 }
 

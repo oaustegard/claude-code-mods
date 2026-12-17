@@ -75,7 +75,8 @@ export const register: Register = on => {
       const verdict = move ? `${move.dir} ${move.level}` : 'stay'
       await log($, `jev ${ps} base=${base ?? '?'} -> ${verdict} (${Date.now() - t0} ms) prompt=${JSON.stringify(e.text.slice(0, 60))}`)
       if (!move) return next(e)
-      const why = `Jev ${p[move.level].toFixed(2)}`
+      // A move to the floor has no Jev level of its own: say it is the floor, with Jev's low rating.
+      const why = move.level in p ? `Jev ${p[move.level as Level].toFixed(2)}` : `floor ${move.level}, Jev low ${p.low.toFixed(2)}`
       pending = { ...move, why }
       return next({ ...e, context: [...(e.context ?? []), showNote(move.level, why, move.dir)] })
     } catch (err) {

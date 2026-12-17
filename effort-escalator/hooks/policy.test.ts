@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { above, applies, decide, failNote, jevCall, parseJev, plan, showNote, visibleLine } from './policy'
+import { above, applies, decide, failNote, jevCall, parseJev, plan, showNote, visibleLine, FLOOR } from './policy'
 
 const p = (low: number, high: number, xhigh: number) => ({ low, high, xhigh })
 
@@ -27,18 +27,25 @@ test('the bar is 0.8', () => {
 
 test('plan moves a turn up or down from the default, never to where it is', () => {
   expect(plan('xhigh', 'low')).toEqual({ level: 'xhigh', dir: 'up' })
-  expect(plan('low', 'high')).toEqual({ level: 'low', dir: 'down' })
+  expect(plan('low', 'high')).toEqual({ level: 'medium', dir: 'down' })
   expect(plan('high', 'xhigh')).toEqual({ level: 'high', dir: 'down' })
   expect(plan('high', 'max')).toEqual({ level: 'high', dir: 'down' })
-  expect(plan('low', 'medium')).toEqual({ level: 'low', dir: 'down' })
+  expect(plan('low', 'medium')).toBe(null)
   expect(plan('high', 'high')).toBe(null)
-  expect(plan('low', 'low')).toBe(null)
   expect(plan(null, 'high')).toBe(null)
+})
+
+test('no turn runs below the floor: a low rating or a low default is lifted to medium', () => {
+  expect(FLOOR).toBe('medium')
+  expect(plan('low', 'low')).toEqual({ level: 'medium', dir: 'up' })
+  expect(plan(null, 'low')).toEqual({ level: 'medium', dir: 'up' })
+  expect(plan('low', 'xhigh')).toEqual({ level: 'medium', dir: 'down' })
 })
 
 test('with the default unseen, plan only raises', () => {
   expect(plan('high', undefined)).toEqual({ level: 'high', dir: 'up' })
-  expect(plan('low', undefined)).toBe(null)
+  expect(plan('low', undefined)).toEqual({ level: 'medium', dir: 'up' })
+  expect(applies({ level: 'medium', dir: 'up' }, 'high')).toBe(false)
 })
 
 test('a raise never lowers a step and a lowering never raises one', () => {
