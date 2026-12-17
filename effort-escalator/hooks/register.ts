@@ -88,8 +88,8 @@ export const register: Register = on => {
       const verdict = move ? `${move.dir} ${move.level}` : 'stay'
       await log($, `jev ${ps} tier=${tier} base=${base ?? '?'} -> ${verdict} (${Date.now() - t0} ms) prompt=${JSON.stringify(e.text.slice(0, 60))}`)
       if (!move) return next(e)
-      // With no confident rating the move is a lift to the tier's floor.
-      const why = rated ? `${tier} ${rated}, Jev ${p[rated].toFixed(2)}` : `${tier} floor ${move.level}`
+      // With no confident rating the move is a lift to the tier's routine level.
+      const why = rated ? `${tier} ${rated}, Jev ${p[rated].toFixed(2)}` : `${tier} unrated, lifted to ${move.level}`
       pending = { ...move, why }
       return next({ ...e, context: [...(e.context ?? []), showNote(move.level, why, move.dir)] })
     } catch (err) {

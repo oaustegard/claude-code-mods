@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import { above, applies, decide, EFFORT, failNote, floorOf, jevCall, parseJev, plan, showNote, tierOf, visibleLine } from './policy'
 
-const p = (routine: number, moderate: number, hard: number) => ({ routine, moderate, hard })
+const p = (routine: number, moderate: number, hard: number, trivial = 0) => ({ trivial, routine, moderate, hard })
 
 test('a confident rating is the answer, routine included; doubt stays', () => {
   expect(decide(p(0.05, 0.1, 0.85))).toBe('hard')
@@ -17,6 +17,12 @@ test('a split between moderate and hard stays at the default', () => {
   // From a sample of real prompts: "Could we use it to play doom?" and similar discussion split this way.
   expect(decide(p(0.3, 0.3, 0.4))).toBe(null)
   expect(decide(p(0.05, 0.5, 0.45))).toBe(null)
+})
+
+test('trivial is a rating of its own, and a trivial/routine split counts as routine', () => {
+  expect(decide(p(0.1, 0.05, 0, 0.85))).toBe('trivial')
+  expect(decide(p(0.45, 0.05, 0, 0.5))).toBe('routine')
+  expect(decide(p(0.3, 0.3, 0, 0.4))).toBe(null)
 })
 
 test('the bar is 0.8', () => {
@@ -44,18 +50,21 @@ test('the same rating needs less effort on a stronger model', () => {
   expect(plan('hard', 'high', 'haiku')).toEqual({ level: 'max', dir: 'up' })
   // Each row rises with the rating, and no row needs more than a weaker tier's row at the same rating.
   const tiers = ['fable', 'opus', 'sonnet', 'haiku'] as const
-  for (const r of ['routine', 'moderate', 'hard'] as const)
+  for (const r of ['trivial', 'routine', 'moderate', 'hard'] as const)
     for (let i = 1; i < tiers.length; i++) expect(above(EFFORT[tiers[i - 1]][r], EFFORT[tiers[i]][r])).toBe(false)
   for (const t of tiers) {
+    expect(above(EFFORT[t].trivial, EFFORT[t].routine)).toBe(false)
     expect(above(EFFORT[t].routine, EFFORT[t].moderate)).toBe(false)
     expect(above(EFFORT[t].moderate, EFFORT[t].hard)).toBe(false)
   }
 })
 
-test('the floor is the tier routine level: medium on Opus, low on Fable, high on Haiku', () => {
-  expect(floorOf('opus')).toBe('medium')
+test('the floor is the trivial level, and an unrated turn is lifted to the routine level', () => {
+  expect(floorOf('opus')).toBe('low')
   expect(floorOf('fable')).toBe('low')
-  expect(floorOf('haiku')).toBe('high')
+  expect(floorOf('haiku')).toBe('medium')
+  expect(plan('trivial', 'high', 'opus')).toEqual({ level: 'low', dir: 'down' })
+  expect(plan('trivial', 'high', 'haiku')).toEqual({ level: 'medium', dir: 'down' })
   expect(plan('routine', 'low', 'opus')).toEqual({ level: 'medium', dir: 'up' })
   expect(plan(null, 'low', 'opus')).toEqual({ level: 'medium', dir: 'up' })
   expect(plan('routine', 'xhigh', 'opus')).toEqual({ level: 'medium', dir: 'down' })
@@ -95,7 +104,7 @@ test('above ranks levels', () => {
 test('jevCall prefers TypeSafe, falls back to the gateway, else null', () => {
   const ts = jevCall({ typesafeKey: 'k', cfAccount: 'a', cfToken: 't' }, 'fix it', 'prior')!
   expect(ts.gateway).toBe(false)
-  expect(Object.keys(JSON.parse(ts.body).questions.effort.criteria)).toEqual(['routine', 'moderate', 'hard'])
+  expect(Object.keys(JSON.parse(ts.body).questions.effort.criteria)).toEqual(['trivial', 'routine', 'moderate', 'hard'])
   expect(JSON.parse(ts.body).state.previous_assistant_reply).toBe('prior')
   const gw = jevCall({ cfAccount: 'a', cfToken: 't', cfGateway: 'g' }, 'fix it', null)!
   expect(gw.gateway).toBe(true)
@@ -104,7 +113,7 @@ test('jevCall prefers TypeSafe, falls back to the gateway, else null', () => {
 })
 
 test('parseJev reads both transports and refuses a bad shape', () => {
-  const answers = { effort: { probabilities: { routine: 0.1, moderate: 0.2, hard: 0.7 } } }
+  const answers = { effort: { probabilities: { trivial: 0, routine: 0.1, moderate: 0.2, hard: 0.7 } } }
   expect(parseJev(JSON.stringify({ answers }), false).hard).toBe(0.7)
   expect(parseJev(JSON.stringify({ result: { result: { answers } } }), true).routine).toBe(0.1)
   expect(() => parseJev('{"answers":{}}', false)).toThrow()

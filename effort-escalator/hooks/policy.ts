@@ -5,8 +5,8 @@
 // Jev rates the work, not the effort: how hard a task is does not depend on the model, but the effort a
 // model needs for it does. A Fable turn on a moderate task needs less reasoning than a Haiku turn on the
 // same task (Oskar, 2026-12-17), so EFFORT maps each rating to a level per model tier.
-export type Rating = 'routine' | 'moderate' | 'hard'
-export const RATINGS: readonly Rating[] = ['routine', 'moderate', 'hard']
+export type Rating = 'trivial' | 'routine' | 'moderate' | 'hard'
+export const RATINGS: readonly Rating[] = ['trivial', 'routine', 'moderate', 'hard']
 export type Level = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 const ORDER: readonly Level[] = ['low', 'medium', 'high', 'xhigh', 'max']
 export type Tier = 'haiku' | 'sonnet' | 'opus' | 'fable'
@@ -16,17 +16,19 @@ const TIERS: readonly Tier[] = ['haiku', 'sonnet', 'opus', 'fable']
 export const above = (a: unknown, b: unknown): boolean =>
   ORDER.indexOf(String(a) as Level) > ORDER.indexOf(String(b) as Level)
 
-/** The effort each tier runs a turn of each rating at. The routine level is also the tier's floor: no rated
- *  turn of a main session on that tier runs below it. Opus's row is the mod's original behaviour, measured
+/** The effort each tier runs a turn of each rating at. A turn with no confident rating is lifted to the
+ *  routine level when the default sits below it. Opus's row is the mod's original behaviour, measured
  *  against 169 hand-labelled turns (2026-12-07); the other rows are set relative to it and are not yet measured.
  *  Opus's floor is medium because Artificial Analysis puts Opus at low effort at about Haiku at extra-high,
- *  and a session that ran routine turns at low did careless work (2026-12-16). Fable's floor of low and Haiku's
- *  of high assume a stronger model needs less reasoning for the same routine work; that is untested. */
+ *  and a session that ran routine turns at low did careless work (2026-12-16). That session's prompts were
+ *  go-aheads for multi-step work, which the trivial criterion excludes; Opus runs only single-step work at low
+ *  (Oskar, 2026-12-17: "perhaps something is trivial and could be done with a lower level effort, depending
+ *  on the model"). The other rows assume a stronger model needs less reasoning for the same work; untested. */
 export const EFFORT: Record<Tier, Record<Rating, Level>> = {
-  fable: { routine: 'low', moderate: 'medium', hard: 'high' },
-  opus: { routine: 'medium', moderate: 'high', hard: 'xhigh' },
-  sonnet: { routine: 'medium', moderate: 'xhigh', hard: 'max' },
-  haiku: { routine: 'high', moderate: 'xhigh', hard: 'max' },
+  fable: { trivial: 'low', routine: 'low', moderate: 'medium', hard: 'high' },
+  opus: { trivial: 'low', routine: 'medium', moderate: 'high', hard: 'xhigh' },
+  sonnet: { trivial: 'low', routine: 'medium', moderate: 'xhigh', hard: 'max' },
+  haiku: { trivial: 'medium', routine: 'high', moderate: 'xhigh', hard: 'max' },
 }
 /** A model the table does not name is treated as Opus. */
 export const DEFAULT_TIER: Tier = 'opus'
@@ -34,7 +36,8 @@ export const DEFAULT_TIER: Tier = 'opus'
 export const tierOf = (model: string | undefined | null): Tier =>
   TIERS.find(t => (model ?? '').toLowerCase().includes(t)) ?? DEFAULT_TIER
 
-export const floorOf = (tier: Tier): Level => EFFORT[tier].routine
+/** The lowest level a rated turn on `tier` runs at. */
+export const floorOf = (tier: Tier): Level => EFFORT[tier].trivial
 
 export const THETA = 0.8 // Jev's probability for a rating before the turn is moved to it, up or down
 export const FAIL_MAX = 2 // failed tool calls in one turn before the model is told to escalate
@@ -44,6 +47,8 @@ export const TIMEOUT_MS = 5000
 export const OPT_OUT = '#no-escalate'
 
 export const CRITERIA: Record<Rating, string> = {
+  trivial:
+    'Trivial: the whole job is one step with nothing to work out: answer from what is already in the conversation, a yes/no or one-fact lookup, run one named command and report it, a one-line change the message spells out. Not a go-ahead or "continue" for work with several steps.',
   routine:
     'Routine: a lookup, a status check, a question, opinion or idea to discuss, a confirmation or go-ahead for work already planned, running a known command, an edit, fix or feature whose change is clear, a task with many steps that are each straightforward.',
   moderate:
@@ -116,7 +121,9 @@ export const parseJev = (text: string, gateway: boolean): Record<Rating, number>
 export const decide = (p: Record<Rating, number>, theta = THETA): Rating | null => {
   const best = RATINGS.reduce((a, b) => (p[b] > p[a] ? b : a))
   // Only a confident call moves the turn: a split between moderate and hard was mostly discussion.
-  return p[best] >= theta ? best : null
+  if (p[best] >= theta) return best
+  // A split between trivial and routine is still confidently easy work: take the higher of the two.
+  return p.trivial + p.routine >= theta ? 'routine' : null
 }
 
 export type Dir = 'up' | 'down'
