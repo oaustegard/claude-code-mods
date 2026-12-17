@@ -57,6 +57,33 @@ export const CRITERIA: Record<Rating, string> = {
     'Hard: debugging whose cause stays unclear after a first look, a design tradeoff with no obvious answer, a derivation or proof, or a second attempt after a failed one. Size, step count and file count alone are not hard.',
 }
 
+// The person overrides Jev in words. Asking for more effort ("we need to try harder on this", Oskar,
+// 2026-12-17) rates the turn hard and only ever raises it; `#effort <level>` sets that exact level.
+const HARDER =
+  /\b(?:try|think|work|dig|push)\s+(?:a\s+lot\s+|a\s+bit\s+|much\s+|way\s+)?(?:harder|deeper)\b|\bthink\s+(?:hard|carefully)\b|\bultrathink\b|\bmore\s+effort\b|\bslow\s+down\s+and\s+think\b/i
+const EXACT = /#effort[\s:=]+(low|medium|high|xhigh|max)\b/i
+
+export type Override = { level: Level; dir?: Dir } | { rating: Rating }
+
+/** The person's own effort request in `text`, or null when there is none. */
+export const override = (text: string): Override | null => {
+  const exact = EXACT.exec(text)
+  if (exact) return { level: exact[1].toLowerCase() as Level }
+  return HARDER.test(text) ? { rating: 'hard' } : null
+}
+
+/** The move an override asks for on `tier` from `base`: an exact level in either direction, a harder
+ *  request only upward. */
+export const planOverride = (o: Override, base: unknown, tier: Tier = DEFAULT_TIER): Move | null => {
+  if ('level' in o) {
+    if (o.level === base) return null
+    if (base === undefined) return { level: o.level, dir: 'set' }
+    return { level: o.level, dir: above(base, o.level) ? 'down' : 'up' }
+  }
+  const m = plan(o.rating, base, tier)
+  return m?.dir === 'up' ? m : null
+}
+
 export type JevEnv = { typesafeKey?: string; cfAccount?: string; cfToken?: string; cfGateway?: string }
 export type JevCall = { url: string; headers: Record<string, string>; body: string; gateway: boolean }
 
@@ -126,7 +153,7 @@ export const decide = (p: Record<Rating, number>, theta = THETA): Rating | null 
   return p.trivial + p.routine >= theta ? 'routine' : null
 }
 
-export type Dir = 'up' | 'down'
+export type Dir = 'up' | 'down' | 'set'
 export type Move = { level: Level; dir: Dir }
 
 /** How to move a turn on `tier` from the session's default `base` to the level the rating needs on that tier,
@@ -144,11 +171,11 @@ export const plan = (rated: Rating | null, base: unknown, tier: Tier = DEFAULT_T
 }
 
 /** True when a step running at `current` should be moved to `move.level`. A raise never
- *  lowers and a lowering never raises, whatever the step arrives at. */
+ *  lowers and a lowering never raises, whatever the step arrives at; a set (the person's exact level) always applies. */
 export const applies = (move: Move, current: unknown): boolean =>
-  move.dir === 'up' ? above(move.level, current) : above(current, move.level)
+  move.dir === 'set' ? move.level !== current : move.dir === 'up' ? above(move.level, current) : above(current, move.level)
 
-const ARROW: Record<Dir, string> = { up: '↑', down: '↓' }
+const ARROW: Record<Dir, string> = { up: '↑', down: '↓', set: '→' }
 
 export const visibleLine = (level: string, why: string, dir: Dir = 'up') =>
   `${ARROW[dir]} effort ${level} this turn (effort-escalator: ${why})`

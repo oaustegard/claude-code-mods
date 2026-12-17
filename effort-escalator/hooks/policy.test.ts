@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { above, applies, decide, EFFORT, failNote, floorOf, jevCall, parseJev, plan, showNote, tierOf, visibleLine } from './policy'
+import { above, applies, decide, EFFORT, failNote, floorOf, jevCall, override, parseJev, plan, planOverride, showNote, tierOf, visibleLine } from './policy'
 
 const p = (routine: number, moderate: number, hard: number, trivial = 0) => ({ trivial, routine, moderate, hard })
 
@@ -126,4 +126,26 @@ test('the notes name the line the model is to show', () => {
   expect(showNote('low', 'Jev 0.9', 'down')).toContain('`↓ effort low this turn (effort-escalator: Jev 0.9)`')
   expect(failNote(2)).toContain('escalating-effort')
   expect(failNote(2, 'low')).toContain('still at `low` effort')
+})
+
+test('asking for more effort in words rates the turn hard and only raises', () => {
+  for (const s of ['we need to try harder on this', 'Think harder.', 'please think hard about it', 'dig deeper', 'ultrathink', 'put more effort in'])
+    expect(override(s)).toEqual({ rating: 'hard' })
+  for (const s of ['this is harder than it looks', 'the hard drive is full', 'what branch am I on?']) expect(override(s)).toBe(null)
+  expect(planOverride({ rating: 'hard' }, 'high', 'opus')).toEqual({ level: 'xhigh', dir: 'up' })
+  expect(planOverride({ rating: 'hard' }, 'medium', 'fable')).toEqual({ level: 'high', dir: 'up' })
+  expect(planOverride({ rating: 'hard' }, 'max', 'opus')).toBe(null)
+  expect(planOverride({ rating: 'hard' }, 'high', 'fable')).toBe(null)
+})
+
+test('#effort sets an exact level either way', () => {
+  expect(override('fix it #effort max')).toEqual({ level: 'max' })
+  expect(override('#effort: Low just rename it')).toEqual({ level: 'low' })
+  expect(override('#effort turbo')).toBe(null)
+  expect(planOverride({ level: 'max' }, 'high')).toEqual({ level: 'max', dir: 'up' })
+  expect(planOverride({ level: 'low' }, 'high')).toEqual({ level: 'low', dir: 'down' })
+  expect(planOverride({ level: 'low' }, undefined)).toEqual({ level: 'low', dir: 'set' })
+  expect(applies({ level: 'low', dir: 'set' }, 'high')).toBe(true)
+  expect(applies({ level: 'max', dir: 'set' }, 'high')).toBe(true)
+  expect(planOverride({ level: 'high' }, 'high')).toBe(null)
 })

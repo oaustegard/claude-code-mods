@@ -1,6 +1,6 @@
 import type { EngineInterface as Engine, Register } from 'claude-code'
 
-import { applies, decide, FAIL_MAX, failNote, jevCall, OPT_OUT, parseJev, plan, showNote, tierOf, TIMEOUT_MS } from './policy'
+import { applies, decide, FAIL_MAX, failNote, jevCall, OPT_OUT, override, parseJev, plan, planOverride, showNote, tierOf, TIMEOUT_MS } from './policy'
 import type { Move, Rating } from './policy'
 
 // Entrypoints with no person at the prompt, as model-advisor reads them.
@@ -36,7 +36,7 @@ const show = ($: Engine) =>
     lastEffort === undefined
       ? undefined
       : moved
-        ? `effort ${lastEffort} ${moved.dir === 'up' ? '↑' : '↓'} this turn`
+        ? `effort ${lastEffort} ${{ up: '↑', down: '↓', set: '→' }[moved.dir]} this turn`
         : `effort ${lastEffort}`,
   )
 
@@ -78,6 +78,17 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     if (e.command || e.isMeta || e.turnId !== undefined || e.text.includes(OPT_OUT)) return next(e)
     if (await silent($)) return next(e)
+    const asked = override(e.text)
+    if (asked) {
+      const tier = tierOf(await $.session.model())
+      const move = planOverride(asked, base, tier)
+      const label = 'level' in asked ? `#effort ${asked.level}` : 'asked to try harder'
+      await log($, `override ${label} tier=${tier} base=${base ?? '?'} -> ${move ? `${move.dir} ${move.level}` : 'stay'}`)
+      if (!move) return next(e)
+      const why = `${tier}, ${label}`
+      pending = { ...move, why }
+      return next({ ...e, context: [...(e.context ?? []), showNote(move.level, why, move.dir)] })
+    }
     try {
       const t0 = Date.now()
       const p = await rate($, e.text)
@@ -140,7 +151,7 @@ export const register: Register = on => {
     if (e.agentId !== undefined || e.tool === 'Skill') return ran
     if (ran.deny !== undefined || ran.isError !== true) return ran
     failures += 1
-    if (failures < FAIL_MAX || nudged || (moved?.turnId === currentTurn && moved.dir === 'up')) return ran
+    if (failures < FAIL_MAX || nudged || (moved?.turnId === currentTurn && moved.dir !== 'down')) return ran
     if (await silent($)) return ran
     nudged = true
     await log($, `nudge after ${failures} failures turn=${currentTurn} last=${e.tool}`)
