@@ -1,7 +1,7 @@
 import type { EngineInterface as Engine, Register } from 'claude-code'
 
-import { applies, decide, FAIL_MAX, failNote, jevCall, OPT_OUT, parseJev, plan, showNote, TIMEOUT_MS } from './policy'
-import type { Level, Move } from './policy'
+import { applies, decide, FAIL_MAX, failNote, jevCall, OPT_OUT, parseJev, plan, showNote, tierOf, TIMEOUT_MS } from './policy'
+import type { Move, Rating } from './policy'
 
 // Entrypoints with no person at the prompt, as model-advisor reads them.
 const NO_HUMAN = /^(remote_trigger|sdk)/
@@ -40,7 +40,7 @@ const show = ($: Engine) =>
         : `effort ${lastEffort}`,
   )
 
-async function rate($: Engine, text: string): Promise<Record<Level, number>> {
+async function rate($: Engine, text: string): Promise<Record<Rating, number>> {
   const msgs = await $.session.messages()
   const reply = [...msgs].reverse().find(m => m.role === 'assistant' && m.text.trim() !== '')?.text ?? null
   const call = jevCall(
@@ -81,13 +81,15 @@ export const register: Register = on => {
     try {
       const t0 = Date.now()
       const p = await rate($, e.text)
-      const move = plan(decide(p), base)
+      const tier = tierOf(await $.session.model())
+      const rated = decide(p)
+      const move = plan(rated, base, tier)
       const ps = Object.entries(p).map(([k, v]) => `${k}=${v.toFixed(2)}`).join(' ')
       const verdict = move ? `${move.dir} ${move.level}` : 'stay'
-      await log($, `jev ${ps} base=${base ?? '?'} -> ${verdict} (${Date.now() - t0} ms) prompt=${JSON.stringify(e.text.slice(0, 60))}`)
+      await log($, `jev ${ps} tier=${tier} base=${base ?? '?'} -> ${verdict} (${Date.now() - t0} ms) prompt=${JSON.stringify(e.text.slice(0, 60))}`)
       if (!move) return next(e)
-      // A move to the floor has no Jev level of its own: say it is the floor, with Jev's low rating.
-      const why = move.level in p ? `Jev ${p[move.level as Level].toFixed(2)}` : `floor ${move.level}, Jev low ${p.low.toFixed(2)}`
+      // With no confident rating the move is a lift to the tier's floor.
+      const why = rated ? `${tier} ${rated}, Jev ${p[rated].toFixed(2)}` : `${tier} floor ${move.level}`
       pending = { ...move, why }
       return next({ ...e, context: [...(e.context ?? []), showNote(move.level, why, move.dir)] })
     } catch (err) {
@@ -109,7 +111,7 @@ export const register: Register = on => {
       pending = undefined
     }
     const here = moved?.turnId === e.turnId ? moved : undefined
-    const step = here && applies(here, e.effort) ? { ...e, effort: here.level as Level } : e
+    const step = here && applies(here, e.effort) ? { ...e, effort: here.level } : e
     lastEffort = step.effort === undefined ? undefined : String(step.effort)
     show($)
     if (here) await log($, `step ${e.index} turn=${e.turnId} in=${e.effort} out=${lastEffort}`)

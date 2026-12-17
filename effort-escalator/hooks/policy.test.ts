@@ -1,50 +1,79 @@
 import { expect, test } from 'claude-code/testing'
 
-import { above, applies, decide, failNote, jevCall, parseJev, plan, showNote, visibleLine, FLOOR } from './policy'
+import { above, applies, decide, EFFORT, failNote, floorOf, jevCall, parseJev, plan, showNote, tierOf, visibleLine } from './policy'
 
-const p = (low: number, high: number, xhigh: number) => ({ low, high, xhigh })
+const p = (routine: number, moderate: number, hard: number) => ({ routine, moderate, hard })
 
-test('a confident level is the answer, low included; doubt stays', () => {
-  expect(decide(p(0.05, 0.1, 0.85))).toBe('xhigh')
-  expect(decide(p(0.1, 0.85, 0.05))).toBe('high')
-  expect(decide(p(0.85, 0.1, 0.05))).toBe('low')
+test('a confident rating is the answer, routine included; doubt stays', () => {
+  expect(decide(p(0.05, 0.1, 0.85))).toBe('hard')
+  expect(decide(p(0.1, 0.85, 0.05))).toBe('moderate')
+  expect(decide(p(0.85, 0.1, 0.05))).toBe('routine')
   expect(decide(p(0.45, 0.3, 0.25))).toBe(null)
   // This session's first prompt (2026-12-15, default high): not sure enough to lower.
   expect(decide(p(0.65, 0.34, 0.01))).toBe(null)
 })
 
-test('a split between high and xhigh stays at the default', () => {
+test('a split between moderate and hard stays at the default', () => {
   // From a sample of real prompts: "Could we use it to play doom?" and similar discussion split this way.
   expect(decide(p(0.3, 0.3, 0.4))).toBe(null)
   expect(decide(p(0.05, 0.5, 0.45))).toBe(null)
 })
 
 test('the bar is 0.8', () => {
-  expect(decide(p(0.16, 0.8, 0.04))).toBe('high')
+  expect(decide(p(0.16, 0.8, 0.04))).toBe('moderate')
   expect(decide(p(0.1, 0.12, 0.78))).toBe(null)
-  expect(decide(p(0.8, 0.15, 0.05))).toBe('low')
+  expect(decide(p(0.8, 0.15, 0.05))).toBe('routine')
 })
 
-test('plan moves a turn up or down from the default, never to where it is', () => {
-  expect(plan('xhigh', 'low')).toEqual({ level: 'xhigh', dir: 'up' })
-  expect(plan('low', 'high')).toEqual({ level: 'medium', dir: 'down' })
-  expect(plan('high', 'xhigh')).toEqual({ level: 'high', dir: 'down' })
-  expect(plan('high', 'max')).toEqual({ level: 'high', dir: 'down' })
-  expect(plan('low', 'medium')).toBe(null)
-  expect(plan('high', 'high')).toBe(null)
-  expect(plan(null, 'high')).toBe(null)
+test('on Opus (and an unknown model) plan moves a turn up or down from the default, never to where it is', () => {
+  expect(plan('hard', 'low', 'opus')).toEqual({ level: 'xhigh', dir: 'up' })
+  expect(plan('routine', 'high', 'opus')).toEqual({ level: 'medium', dir: 'down' })
+  expect(plan('moderate', 'xhigh', 'opus')).toEqual({ level: 'high', dir: 'down' })
+  expect(plan('moderate', 'max', 'opus')).toEqual({ level: 'high', dir: 'down' })
+  expect(plan('routine', 'medium', 'opus')).toBe(null)
+  expect(plan('moderate', 'high', 'opus')).toBe(null)
+  expect(plan(null, 'high', 'opus')).toBe(null)
+  expect(plan('hard', 'high')).toEqual({ level: 'xhigh', dir: 'up' })
 })
 
-test('no turn runs below the floor: a low rating or a low default is lifted to medium', () => {
-  expect(FLOOR).toBe('medium')
-  expect(plan('low', 'low')).toEqual({ level: 'medium', dir: 'up' })
-  expect(plan(null, 'low')).toEqual({ level: 'medium', dir: 'up' })
-  expect(plan('low', 'xhigh')).toEqual({ level: 'medium', dir: 'down' })
+test('the same rating needs less effort on a stronger model', () => {
+  expect(plan('moderate', 'high', 'fable')).toEqual({ level: 'medium', dir: 'down' })
+  expect(plan('hard', 'high', 'fable')).toBe(null)
+  expect(plan('moderate', 'high', 'sonnet')).toEqual({ level: 'xhigh', dir: 'up' })
+  expect(plan('routine', 'high', 'haiku')).toBe(null)
+  expect(plan('hard', 'high', 'haiku')).toEqual({ level: 'max', dir: 'up' })
+  // Each row rises with the rating, and no row needs more than a weaker tier's row at the same rating.
+  const tiers = ['fable', 'opus', 'sonnet', 'haiku'] as const
+  for (const r of ['routine', 'moderate', 'hard'] as const)
+    for (let i = 1; i < tiers.length; i++) expect(above(EFFORT[tiers[i - 1]][r], EFFORT[tiers[i]][r])).toBe(false)
+  for (const t of tiers) {
+    expect(above(EFFORT[t].routine, EFFORT[t].moderate)).toBe(false)
+    expect(above(EFFORT[t].moderate, EFFORT[t].hard)).toBe(false)
+  }
+})
+
+test('the floor is the tier routine level: medium on Opus, low on Fable, high on Haiku', () => {
+  expect(floorOf('opus')).toBe('medium')
+  expect(floorOf('fable')).toBe('low')
+  expect(floorOf('haiku')).toBe('high')
+  expect(plan('routine', 'low', 'opus')).toEqual({ level: 'medium', dir: 'up' })
+  expect(plan(null, 'low', 'opus')).toEqual({ level: 'medium', dir: 'up' })
+  expect(plan('routine', 'xhigh', 'opus')).toEqual({ level: 'medium', dir: 'down' })
+  expect(plan('routine', 'low', 'fable')).toBe(null)
+  expect(plan(null, 'medium', 'haiku')).toEqual({ level: 'high', dir: 'up' })
+})
+
+test('tierOf reads a model id, and anything unknown is Opus', () => {
+  expect(tierOf('claude-fable-5-2')).toBe('fable')
+  expect(tierOf('claude-haiku-5-5')).toBe('haiku')
+  expect(tierOf('claude-opus-5-5[1m]')).toBe('opus')
+  expect(tierOf('gpt-9')).toBe('opus')
+  expect(tierOf(undefined)).toBe('opus')
 })
 
 test('with the default unseen, plan only raises', () => {
-  expect(plan('high', undefined)).toEqual({ level: 'high', dir: 'up' })
-  expect(plan('low', undefined)).toEqual({ level: 'medium', dir: 'up' })
+  expect(plan('moderate', undefined)).toEqual({ level: 'high', dir: 'up' })
+  expect(plan('routine', undefined)).toEqual({ level: 'medium', dir: 'up' })
   expect(applies({ level: 'medium', dir: 'up' }, 'high')).toBe(false)
 })
 
@@ -66,6 +95,7 @@ test('above ranks levels', () => {
 test('jevCall prefers TypeSafe, falls back to the gateway, else null', () => {
   const ts = jevCall({ typesafeKey: 'k', cfAccount: 'a', cfToken: 't' }, 'fix it', 'prior')!
   expect(ts.gateway).toBe(false)
+  expect(Object.keys(JSON.parse(ts.body).questions.effort.criteria)).toEqual(['routine', 'moderate', 'hard'])
   expect(JSON.parse(ts.body).state.previous_assistant_reply).toBe('prior')
   const gw = jevCall({ cfAccount: 'a', cfToken: 't', cfGateway: 'g' }, 'fix it', null)!
   expect(gw.gateway).toBe(true)
@@ -74,9 +104,9 @@ test('jevCall prefers TypeSafe, falls back to the gateway, else null', () => {
 })
 
 test('parseJev reads both transports and refuses a bad shape', () => {
-  const answers = { effort: { probabilities: { low: 0.1, high: 0.2, xhigh: 0.7 } } }
-  expect(parseJev(JSON.stringify({ answers }), false).xhigh).toBe(0.7)
-  expect(parseJev(JSON.stringify({ result: { result: { answers } } }), true).low).toBe(0.1)
+  const answers = { effort: { probabilities: { routine: 0.1, moderate: 0.2, hard: 0.7 } } }
+  expect(parseJev(JSON.stringify({ answers }), false).hard).toBe(0.7)
+  expect(parseJev(JSON.stringify({ result: { result: { answers } } }), true).routine).toBe(0.1)
   expect(() => parseJev('{"answers":{}}', false)).toThrow()
   expect(() => parseJev('not json', false)).toThrow()
 })

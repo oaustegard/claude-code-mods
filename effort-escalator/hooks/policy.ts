@@ -2,31 +2,53 @@
 // to run a turn at (above or below the session's default), and the lines the
 // model is asked to show.
 
-export type Level = 'low' | 'high' | 'xhigh'
-export const LEVELS: readonly Level[] = ['low', 'high', 'xhigh']
-const ORDER = ['low', 'medium', 'high', 'xhigh', 'max']
+// Jev rates the work, not the effort: how hard a task is does not depend on the model, but the effort a
+// model needs for it does. A Fable turn on a moderate task needs less reasoning than a Haiku turn on the
+// same task (Oskar, 2026-12-17), so EFFORT maps each rating to a level per model tier.
+export type Rating = 'routine' | 'moderate' | 'hard'
+export const RATINGS: readonly Rating[] = ['routine', 'moderate', 'hard']
+export type Level = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+const ORDER: readonly Level[] = ['low', 'medium', 'high', 'xhigh', 'max']
+export type Tier = 'haiku' | 'sonnet' | 'opus' | 'fable'
+const TIERS: readonly Tier[] = ['haiku', 'sonnet', 'opus', 'fable']
 
 /** True when `a` is a higher effort than `b`; an unknown or numeric level ranks lowest. */
-export const above = (a: unknown, b: unknown): boolean => ORDER.indexOf(String(a)) > ORDER.indexOf(String(b))
+export const above = (a: unknown, b: unknown): boolean =>
+  ORDER.indexOf(String(a) as Level) > ORDER.indexOf(String(b) as Level)
 
-// No turn of a main session runs below this. Artificial Analysis puts Opus at low effort at about the level of
-// Haiku at extra-high, and a session that ran routine-rated turns at low effort did lazy, error-prone work
-// (Oskar, 2026-12-16). Jev's `low` rating therefore means "no raise", and a session defaulting to low is lifted.
-export const FLOOR = 'medium'
+/** The effort each tier runs a turn of each rating at. The routine level is also the tier's floor: no rated
+ *  turn of a main session on that tier runs below it. Opus's row is the mod's original behaviour, measured
+ *  against 169 hand-labelled turns (2026-12-07); the other rows are set relative to it and are not yet measured.
+ *  Opus's floor is medium because Artificial Analysis puts Opus at low effort at about Haiku at extra-high,
+ *  and a session that ran routine turns at low did careless work (2026-12-16). By the same comparison Fable at
+ *  low is above Opus at medium, so Fable's floor is low; Haiku has the least to spare and starts at high. */
+export const EFFORT: Record<Tier, Record<Rating, Level>> = {
+  fable: { routine: 'low', moderate: 'medium', hard: 'high' },
+  opus: { routine: 'medium', moderate: 'high', hard: 'xhigh' },
+  sonnet: { routine: 'medium', moderate: 'xhigh', hard: 'max' },
+  haiku: { routine: 'high', moderate: 'xhigh', hard: 'max' },
+}
+/** A model the table does not name is treated as Opus. */
+export const DEFAULT_TIER: Tier = 'opus'
 
-export const THETA = 0.8 // Jev's probability for a level before the turn is moved to it, up or down
+export const tierOf = (model: string | undefined | null): Tier =>
+  TIERS.find(t => (model ?? '').toLowerCase().includes(t)) ?? DEFAULT_TIER
+
+export const floorOf = (tier: Tier): Level => EFFORT[tier].routine
+
+export const THETA = 0.8 // Jev's probability for a rating before the turn is moved to it, up or down
 export const FAIL_MAX = 2 // failed tool calls in one turn before the model is told to escalate
 export const PROMPT_CHARS = 4000
 export const REPLY_CHARS = 1500
 export const TIMEOUT_MS = 5000
 export const OPT_OUT = '#no-escalate'
 
-export const CRITERIA: Record<Level, string> = {
-  low:
+export const CRITERIA: Record<Rating, string> = {
+  routine:
     'Routine: a lookup, a status check, a question, opinion or idea to discuss, a confirmation or go-ahead for work already planned, running a known command, an edit, fix or feature whose change is clear, a task with many steps that are each straightforward.',
-  high:
+  moderate:
     'Moderate: a fix or feature whose approach has to be worked out, a change across several files, an investigation with several plausible causes, an experiment or comparison to run, a careful written deliverable.',
-  xhigh:
+  hard:
     'Hard: debugging whose cause stays unclear after a first look, a design tradeoff with no obvious answer, a derivation or proof, or a second attempt after a failed one. Size, step count and file count alone are not hard.',
 }
 
@@ -45,7 +67,7 @@ export const jevCall = (env: JevEnv, prompt: string, lastReply: string | null): 
     effort: {
       type: 'choice',
       instructions:
-        'How much reasoning effort does the work this message asks for need? Judge the work, read with the previous reply for context, not the length of the message.',
+        'How hard is the work this message asks for? Judge the work, read with the previous reply for context, not the length of the message.',
       criteria: CRITERIA,
     },
   }
@@ -70,8 +92,8 @@ export const jevCall = (env: JevEnv, prompt: string, lastReply: string | null): 
   return null
 }
 
-/** Jev's probabilities per level; throws with a short reason on a shape it does not expect. */
-export const parseJev = (text: string, gateway: boolean): Record<Level, number> => {
+/** Jev's probabilities per rating; throws with a short reason on a shape it does not expect. */
+export const parseJev = (text: string, gateway: boolean): Record<Rating, number> => {
   let ans: any
   try {
     const res = JSON.parse(text)
@@ -79,8 +101,8 @@ export const parseJev = (text: string, gateway: boolean): Record<Level, number> 
   } catch {
     throw new Error(`unreadable answer: ${text.slice(0, 120)}`)
   }
-  const out = {} as Record<Level, number>
-  for (const l of LEVELS) {
+  const out = {} as Record<Rating, number>
+  for (const l of RATINGS) {
     const v = ans?.effort?.probabilities?.[l]
     const n = Number(v)
     if (v === undefined || v === null || Number.isNaN(n))
@@ -90,22 +112,22 @@ export const parseJev = (text: string, gateway: boolean): Record<Level, number> 
   return out
 }
 
-/** The level Jev is confident the turn needs, or null when it is not sure. */
-export const decide = (p: Record<Level, number>, theta = THETA): Level | null => {
-  const best = LEVELS.reduce((a, b) => (p[b] > p[a] ? b : a))
-  // Only a confident call moves the turn: a split between high and xhigh was mostly discussion.
+/** The rating Jev is confident of, or null when it is not sure. */
+export const decide = (p: Record<Rating, number>, theta = THETA): Rating | null => {
+  const best = RATINGS.reduce((a, b) => (p[b] > p[a] ? b : a))
+  // Only a confident call moves the turn: a split between moderate and hard was mostly discussion.
   return p[best] >= theta ? best : null
 }
 
 export type Dir = 'up' | 'down'
-export type Move = { level: Level | typeof FLOOR; dir: Dir }
+export type Move = { level: Level; dir: Dir }
 
-/** How to move a turn from the session's default `base` to the rated level (never below FLOOR), or null to leave it.
+/** How to move a turn on `tier` from the session's default `base` to the level the rating needs on that tier,
+ *  or null to leave it. No rating still lifts a default below the tier's floor.
  *  With the default not yet seen (the session's first prompt) only a raise is made: a
  *  lowering needs to know there is something above `level` to come down from. */
-export const plan = (rated: Level | null, base: unknown): Move | null => {
-  // A low rating, or none, still lifts a turn that would run below the floor.
-  const level = !rated || above(FLOOR, rated) ? FLOOR : rated
+export const plan = (rated: Rating | null, base: unknown, tier: Tier = DEFAULT_TIER): Move | null => {
+  const level = EFFORT[tier][rated ?? 'routine']
   if (level === base) return null
   // Default unknown: only a raise, which `applies` never lets lower a step.
   if (base === undefined) return { level, dir: 'up' }
