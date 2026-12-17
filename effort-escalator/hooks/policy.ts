@@ -11,7 +11,7 @@ export const above = (a: unknown, b: unknown): boolean => ORDER.indexOf(String(a
 
 // No turn of a main session runs below this. Artificial Analysis puts Opus at low effort at about the level of
 // Haiku at extra-high, and a session that ran routine-rated turns at low effort did lazy, error-prone work
-// (Oskar, 2026-12-17). Jev's `low` rating therefore means "no raise", and a session defaulting to low is lifted.
+// (Oskar, 2026-12-16). Jev's `low` rating therefore means "no raise", and a session defaulting to low is lifted.
 export const FLOOR = 'medium'
 
 export const THETA = 0.8 // Jev's probability for a level before the turn is moved to it, up or down

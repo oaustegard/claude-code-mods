@@ -71,7 +71,7 @@ export const register: Register = on => {
     if (e.command || e.isMeta || e.turnId !== undefined || e.text.includes(OPT_OUT)) return next(e)
     if ((await $.env.get('EFFORT_ESCALATOR'))?.toLowerCase() === 'off') return next(e)
     // Headless children (`claude -p`, the SDK, Routines) set their own effort: a script that asks for
-    // `--effort low` gets low. Moving them broke an experiment that used Haiku at low effort (2026-12-17).
+    // `--effort low` gets low. Moving them broke an experiment that used Haiku at low effort (2026-12-16).
     if (NO_HUMAN.test((await $.env.get('CLAUDE_CODE_ENTRYPOINT')) ?? '')) return next(e)
     try {
       const t0 = Date.now()
