@@ -64,15 +64,20 @@ async function rate($: Engine, text: string): Promise<Record<Level, number>> {
   return parseJev(res.text, call.gateway)
 }
 
+// Off when the person turned it off, or when no person is at the prompt: headless children
+// (`claude -p`, the SDK, Routines) set their own effort, and a script that asks for `--effort low`
+// gets low. Moving them broke an experiment that used Haiku at low effort (2026-12-16).
+async function silent($: Engine): Promise<boolean> {
+  if ((await $.env.get('EFFORT_ESCALATOR'))?.toLowerCase() === 'off') return true
+  return NO_HUMAN.test((await $.env.get('CLAUDE_CODE_ENTRYPOINT')) ?? '')
+}
+
 export const register: Register = on => {
   // Rate each prompt that starts a turn and move it toward Jev's level, up or down from the
   // default; a move lands only on a request that carries new input.
   on('prompt.submit', async ($, e, next) => {
     if (e.command || e.isMeta || e.turnId !== undefined || e.text.includes(OPT_OUT)) return next(e)
-    if ((await $.env.get('EFFORT_ESCALATOR'))?.toLowerCase() === 'off') return next(e)
-    // Headless children (`claude -p`, the SDK, Routines) set their own effort: a script that asks for
-    // `--effort low` gets low. Moving them broke an experiment that used Haiku at low effort (2026-12-16).
-    if (NO_HUMAN.test((await $.env.get('CLAUDE_CODE_ENTRYPOINT')) ?? '')) return next(e)
+    if (await silent($)) return next(e)
     try {
       const t0 = Date.now()
       const p = await rate($, e.text)
@@ -117,6 +122,7 @@ export const register: Register = on => {
     const ran = await next(e)
     const name = String(e.skill ?? '').split(':').pop()
     if (name !== SKILL || ran.deny !== undefined || e.agentId !== undefined || !currentTurn) return ran
+    if (await silent($)) return ran
     moved = { turnId: currentTurn, level: 'xhigh', dir: 'up', why: 'skill' }
     $.ui.toast('Effort raised to xhigh for the rest of this turn')
     show($)
@@ -133,6 +139,7 @@ export const register: Register = on => {
     if (ran.deny !== undefined || ran.isError !== true) return ran
     failures += 1
     if (failures < FAIL_MAX || nudged || (moved?.turnId === currentTurn && moved.dir === 'up')) return ran
+    if (await silent($)) return ran
     nudged = true
     await log($, `nudge after ${failures} failures turn=${currentTurn} last=${e.tool}`)
     return { ...ran, context: [...(ran.context ?? []), failNote(failures, lastEffort)] }
