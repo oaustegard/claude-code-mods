@@ -20,8 +20,8 @@ export const above = (a: unknown, b: unknown): boolean =>
  *  turn of a main session on that tier runs below it. Opus's row is the mod's original behaviour, measured
  *  against 169 hand-labelled turns (2026-12-07); the other rows are set relative to it and are not yet measured.
  *  Opus's floor is medium because Artificial Analysis puts Opus at low effort at about Haiku at extra-high,
- *  and a session that ran routine turns at low did careless work (2026-12-16). By the same comparison Fable at
- *  low is above Opus at medium, so Fable's floor is low; Haiku has the least to spare and starts at high. */
+ *  and a session that ran routine turns at low did careless work (2026-12-16). Fable's floor of low and Haiku's
+ *  of high assume a stronger model needs less reasoning for the same routine work; that is untested. */
 export const EFFORT: Record<Tier, Record<Rating, Level>> = {
   fable: { routine: 'low', moderate: 'medium', hard: 'high' },
   opus: { routine: 'medium', moderate: 'high', hard: 'xhigh' },

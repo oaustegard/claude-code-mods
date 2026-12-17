@@ -73,7 +73,7 @@ Sets each turn's reasoning effort from the work its prompt asks for and the mode
 | Sonnet | medium | xhigh | max |
 | Haiku | high | xhigh | max |
 
-The routine level is also the model's floor: no rated turn runs below it. Opus's row is the mod's original behaviour, and its floor is `medium` because `low` gives up too much: Artificial Analysis, an independent benchmark index, puts Opus at `low` at about the level of Haiku at extra-high, and a session that ran routine turns at `low` on 2026-12-16 did careless work, stopping to report after each step instead of carrying on. By the same comparison Fable at `low` is above Opus at `medium`, so Fable's floor is `low`. The Fable, Sonnet and Haiku rows are set relative to Opus's and have not been measured.
+The routine level is also the model's floor: no rated turn runs below it. Opus's row is the mod's original behaviour, and its floor is `medium` because `low` gives up too much: Artificial Analysis, an independent benchmark index, puts Opus at `low` at about the level of Haiku at extra-high, and a session that ran routine turns at `low` on 2026-12-16 did careless work, stopping to report after each step instead of carrying on. Fable's floor is `low` and Haiku's is `high` on the assumption that a stronger model needs less reasoning for the same routine work. The Fable, Sonnet and Haiku rows are set relative to Opus's and have not been measured.
 
 A Claude Code on the web (CCotw) session runs at `high` whatever the `effortLevel` setting says (measured 2026-12-15). On Opus the mod saves effort there by moving routine turns down to `medium`, and spends more by moving hard ones up to `xhigh`.
 
