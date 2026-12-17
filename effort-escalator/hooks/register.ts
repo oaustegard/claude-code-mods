@@ -3,6 +3,9 @@ import type { EngineInterface as Engine, Register } from 'claude-code'
 import { applies, decide, FAIL_MAX, failNote, jevCall, OPT_OUT, parseJev, plan, showNote, TIMEOUT_MS } from './policy'
 import type { Level, Move } from './policy'
 
+// Entrypoints with no person at the prompt, as model-advisor reads them.
+const NO_HUMAN = /^(remote_trigger|sdk)/
+
 const SKILL = 'escalating-effort'
 const LOG = '/tmp/effort-escalator.log'
 
@@ -67,6 +70,9 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     if (e.command || e.isMeta || e.turnId !== undefined || e.text.includes(OPT_OUT)) return next(e)
     if ((await $.env.get('EFFORT_ESCALATOR'))?.toLowerCase() === 'off') return next(e)
+    // Headless children (`claude -p`, the SDK, Routines) set their own effort: a script that asks for
+    // `--effort low` gets low. Moving them broke an experiment that used Haiku at low effort (2026-12-17).
+    if (NO_HUMAN.test((await $.env.get('CLAUDE_CODE_ENTRYPOINT')) ?? '')) return next(e)
     try {
       const t0 = Date.now()
       const p = await rate($, e.text)
